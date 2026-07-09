@@ -34,8 +34,8 @@ struct ShimData
 
 #ifdef WIN64
 #define GLOBAL_HOOK_DATA_NAME "WoKanKanGlobalHookData64"
-#define SHIM_DLL_NAME "renderdocshim64.dll"
+#define SHIM_DLL_NAME "WoKanKanshim64.dll"
 #else
 #define GLOBAL_HOOK_DATA_NAME "WoKanKanGlobalHookData32"
-#define SHIM_DLL_NAME "renderdocshim32.dll"
+#define SHIM_DLL_NAME "WoKanKanshim32.dll"
 #endif
