@@ -249,18 +249,204 @@ extern "C" __declspec(dllexport) void __cdecl INTERNAL_ApplyEnvMods(void *ignore
   Process::ApplyEnvironmentModification();
 }
 
-void InjectDLL(HANDLE hProcess, rdcwstr libName)
+// classic CreateRemoteThread based injection - kept as a fallback if the stealthier
+// SetThreadContext hijack fails for some reason.
+static bool InjectDLL_CreateRemoteThread(HANDLE hProcess, void *remoteMem)
 {
-  wchar_t dllPath[MAX_PATH + 1] = {0};
-  wcscpy_s(dllPath, libName.c_str());
-
   static HMODULE kernel32 = GetModuleHandleA("kernel32.dll");
 
   if(kernel32 == NULL)
   {
     RDCERR("Couldn't get handle for kernel32.dll");
-    return;
+    return false;
   }
+
+  HANDLE hThread = CreateRemoteThread(
+      hProcess, NULL, 1024 * 1024U,
+      (LPTHREAD_START_ROUTINE)GetProcAddress(kernel32, "LoadLibraryW"), remoteMem, 0, NULL);
+  if(hThread)
+  {
+    WaitForSingleObject(hThread, INFINITE);
+    CloseHandle(hThread);
+    return true;
+  }
+
+  RDCERR("Couldn't create remote thread for LoadLibraryW: %u", GetLastError());
+  return false;
+}
+
+// Stealth injection via thread context hijacking. Instead of calling CreateRemoteThread
+// (which anti-cheat / crash reporting SDKs like CrashSight commonly hook and use to detect
+// injection), we hijack an existing thread in the target process: suspend it, redirect its
+// instruction pointer to a small shellcode stub that calls LoadLibraryW on our DLL and then
+// jumps back to where the thread was, then resume it. No new thread is created.
+static bool InjectDLL_SetThreadContext(HANDLE hProcess, DWORD pid, void *remoteDllPath)
+{
+#if defined(_M_X64)
+  static HMODULE kernel32 = GetModuleHandleA("kernel32.dll");
+  if(kernel32 == NULL)
+  {
+    RDCERR("Couldn't get handle for kernel32.dll");
+    return false;
+  }
+
+  void *loadLibraryW = (void *)GetProcAddress(kernel32, "LoadLibraryW");
+  if(loadLibraryW == NULL)
+  {
+    RDCERR("Couldn't get address of LoadLibraryW");
+    return false;
+  }
+
+  // find a thread in the target process to hijack
+  HANDLE hThread = NULL;
+  DWORD threadId = 0;
+
+  HANDLE hSnap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+  if(hSnap != INVALID_HANDLE_VALUE)
+  {
+    THREADENTRY32 te = {};
+    te.dwSize = sizeof(te);
+    if(Thread32First(hSnap, &te))
+    {
+      do
+      {
+        if(te.th32OwnerProcessID == pid)
+        {
+          threadId = te.th32ThreadID;
+          break;
+        }
+      } while(Thread32Next(hSnap, &te));
+    }
+    CloseHandle(hSnap);
+  }
+
+  if(threadId == 0)
+  {
+    RDCERR("Couldn't find a thread to hijack in process %u", pid);
+    return false;
+  }
+
+  hThread = OpenThread(THREAD_GET_CONTEXT | THREAD_SET_CONTEXT | THREAD_SUSPEND_RESUME, FALSE,
+                       threadId);
+  if(hThread == NULL)
+  {
+    RDCERR("Couldn't open thread %u for hijack: %u", threadId, GetLastError());
+    return false;
+  }
+
+  bool result = false;
+
+  if(SuspendThread(hThread) != (DWORD)-1)
+  {
+    CONTEXT ctx = {};
+    ctx.ContextFlags = CONTEXT_FULL;
+
+    if(GetThreadContext(hThread, &ctx))
+    {
+      // shellcode that runs in the target thread:
+      //   push all volatile registers + flags so we can restore thread state
+      //   sub rsp, 0x28              ; shadow space + alignment
+      //   mov  rcx, <dll path ptr>
+      //   mov  rax, <LoadLibraryW>
+      //   call rax
+      //   add  rsp, 0x28
+      //   pop  <registers/flags>
+      //   mov  rax, <original RIP>
+      //   jmp  rax
+      unsigned char shellcode[] = {
+          0x9C,                                                       // pushfq
+          0x50,                                                       // push rax
+          0x51,                                                       // push rcx
+          0x52,                                                       // push rdx
+          0x41, 0x50,                                                 // push r8
+          0x41, 0x51,                                                 // push r9
+          0x41, 0x52,                                                 // push r10
+          0x41, 0x53,                                                 // push r11
+          0x48, 0x83, 0xEC, 0x28,                                     // sub rsp, 0x28
+          0x48, 0xB9, 0, 0, 0, 0, 0, 0, 0, 0,                         // mov rcx, dllpath
+          0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0,                         // mov rax, LoadLibraryW
+          0xFF, 0xD0,                                                 // call rax
+          0x48, 0x83, 0xC4, 0x28,                                     // add rsp, 0x28
+          0x41, 0x5B,                                                 // pop r11
+          0x41, 0x5A,                                                 // pop r10
+          0x41, 0x59,                                                 // pop r9
+          0x41, 0x58,                                                 // pop r8
+          0x5A,                                                       // pop rdx
+          0x59,                                                       // pop rcx
+          0x58,                                                       // pop rax
+          0x9D,                                                       // popfq
+          0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0,                         // mov rax, original RIP
+          0xFF, 0xE0,                                                 // jmp rax
+      };
+
+      // patch in the addresses (little-endian)
+      uint64_t dllPtr = (uint64_t)remoteDllPath;
+      uint64_t loadLib = (uint64_t)loadLibraryW;
+      uint64_t origRip = (uint64_t)ctx.Rip;
+      memcpy(shellcode + 18, &dllPtr, sizeof(dllPtr));
+      memcpy(shellcode + 28, &loadLib, sizeof(loadLib));
+      memcpy(shellcode + 63, &origRip, sizeof(origRip));
+
+      void *remoteCode =
+          VirtualAllocEx(hProcess, NULL, sizeof(shellcode), MEM_COMMIT, PAGE_EXECUTE_READWRITE);
+
+      if(remoteCode &&
+         WriteProcessMemory(hProcess, remoteCode, shellcode, sizeof(shellcode), NULL))
+      {
+        // redirect the thread to our shellcode
+        ctx.Rip = (DWORD64)remoteCode;
+        ctx.ContextFlags = CONTEXT_FULL;
+
+        if(SetThreadContext(hThread, &ctx))
+        {
+          result = true;
+        }
+        else
+        {
+          RDCERR("Couldn't set thread context for hijack: %u", GetLastError());
+        }
+
+        // note: we intentionally do not free remoteCode - the thread will execute it
+        // asynchronously after we resume, and freeing it early would crash the target.
+        // it's a tiny leak of executable memory in the target process.
+      }
+      else
+      {
+        RDCERR("Couldn't write shellcode into target process: %u", GetLastError());
+      }
+    }
+    else
+    {
+      RDCERR("Couldn't get thread context for hijack: %u", GetLastError());
+    }
+
+    ResumeThread(hThread);
+  }
+  else
+  {
+    RDCERR("Couldn't suspend thread %u for hijack: %u", threadId, GetLastError());
+  }
+
+  CloseHandle(hThread);
+
+  // give the hijacked thread a moment to run our stub and load the library
+  if(result)
+    Sleep(100);
+
+  return result;
+#else
+  // 32-bit stealth hijack not implemented; caller falls back to CreateRemoteThread
+  (void)hProcess;
+  (void)pid;
+  (void)remoteDllPath;
+  return false;
+#endif
+}
+
+void InjectDLL(HANDLE hProcess, rdcwstr libName)
+{
+  wchar_t dllPath[MAX_PATH + 1] = {0};
+  wcscpy_s(dllPath, libName.c_str());
 
   void *remoteMem =
       VirtualAllocEx(hProcess, NULL, sizeof(dllPath), MEM_COMMIT, PAGE_EXECUTE_READWRITE);
@@ -269,18 +455,17 @@ void InjectDLL(HANDLE hProcess, rdcwstr libName)
     BOOL success = WriteProcessMemory(hProcess, remoteMem, (void *)dllPath, sizeof(dllPath), NULL);
     if(success)
     {
-      HANDLE hThread = CreateRemoteThread(
-          hProcess, NULL, 1024 * 1024U,
-          (LPTHREAD_START_ROUTINE)GetProcAddress(kernel32, "LoadLibraryW"), remoteMem, 0, NULL);
-      if(hThread)
-      {
-        WaitForSingleObject(hThread, INFINITE);
-        CloseHandle(hThread);
-      }
-      else
-      {
-        RDCERR("Couldn't create remote thread for LoadLibraryW: %u", GetLastError());
-      }
+      DWORD pid = GetProcessId(hProcess);
+
+      // prefer the stealthy SetThreadContext hijack to avoid CreateRemoteThread detection
+      // (used by anti-cheat and crash-reporting SDKs such as CrashSight). Fall back to the
+      // classic CreateRemoteThread technique if hijacking fails.
+      bool injected = false;
+      if(pid != 0)
+        injected = InjectDLL_SetThreadContext(hProcess, pid, remoteMem);
+
+      if(!injected)
+        InjectDLL_CreateRemoteThread(hProcess, remoteMem);
     }
     else
     {
