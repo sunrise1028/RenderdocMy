@@ -589,19 +589,7 @@ void Analytics::Prompt(ICaptureContext &ctx, PersistantConfig &config)
 
     if(analyticsState == AnalyticsState::SubmitReport)
     {
-      QNetworkAccessManager *mgr = new QNetworkAccessManager(mainWindow);
-
-      QUrlQuery postData;
-
-      postData.addQueryItem(lit("report"), jsonReport);
-
-      QNetworkRequest request(QUrl(lit("https://renderdoc.org/analytics")));
-
-      request.setHeader(QNetworkRequest::ContentTypeHeader,
-                        lit("application/x-www-form-urlencoded"));
-
-      QByteArray dataText = postData.toString(QUrl::FullyEncoded).toUtf8();
-      mgr->post(request, dataText);
+      // WoKanKan: analytics upload disabled - do not send data to renderdoc.org
     }
 
     // reset the database now

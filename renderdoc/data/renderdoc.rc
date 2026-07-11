@@ -86,9 +86,9 @@ BEGIN
             VALUE "CompanyName", "Baldur Karlsson"
             VALUE "FileDescription", "Core DLL for WoKanKan"
             VALUE "FileVersion", MAJOR_MINOR_VERSION_STRING ".0.0"
-            VALUE "InternalName", "renderdoc"
-            VALUE "LegalCopyright", "Copyright � 2026 Baldur Karlsson"
-            VALUE "OriginalFilename", "renderdoc.dll"
+            VALUE "InternalName", "WoKanKan"
+            VALUE "LegalCopyright", "Copyright © 2026 Baldur Karlsson"
+            VALUE "OriginalFilename", "WoKanKan.dll"
             VALUE "ProductName", "WoKanKan"
             VALUE "ProductVersion", FULL_VERSION_STRING
         END

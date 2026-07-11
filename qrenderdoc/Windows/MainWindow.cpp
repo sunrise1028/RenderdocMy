@@ -1426,131 +1426,13 @@ void MainWindow::PopulateReportedBugs()
 
 void MainWindow::CheckUpdates(bool forceCheck, UpdateResultMethod callback)
 {
+  // WoKanKan: update checks disabled - do not contact renderdoc.org
+  (void)forceCheck;
   if(!updateAction)
     return;
-
-  bool mismatch = HandleMismatchedVersions();
-  if(mismatch)
-    return;
-
-  if(!forceCheck && !m_Ctx.Config().CheckUpdate_AllowChecks)
-  {
-    updateAction->setVisible(false);
-    if(callback)
-      callback(UpdateResult::Disabled);
-    return;
-  }
-
-#if RENDERDOC_OFFICIAL_BUILD
-
-  // if the current version isn't the one we expected, clear any cached update state
-  if(m_Ctx.Config().CheckUpdate_CurrentVersion != MAJOR_MINOR_VERSION_STRING)
-  {
-    m_Ctx.Config().CheckUpdate_UpdateAvailable = false;
-    m_Ctx.Config().CheckUpdate_UpdateResponse = "";
-    m_Ctx.Config().CheckUpdate_CurrentVersion = MAJOR_MINOR_VERSION_STRING;
-  }
-
-  QDateTime today = QDateTime::currentDateTime();
-
-  // check by default every 2 days
-  QDateTime compare = today.addDays(-2);
-
-  // if there's already an update available, go down to checking every week.
-  if(m_Ctx.Config().CheckUpdate_UpdateAvailable)
-    compare = today.addDays(-7);
-
-  bool checkDue = compare.secsTo(m_Ctx.Config().CheckUpdate_LastUpdate) < 0;
-
-  if(m_Ctx.Config().CheckUpdate_UpdateAvailable)
-  {
-    // Mark an update available
-    SetUpdateAvailable();
-
-    // If we don't have a proper update response, or we're overdue for a check, then do it again.
-    // The reason for this is twofold: first, if someone has been delaying their updates for a long
-    // time then there might be a newer update available that we should refresh to, so we should
-    // find out and refresh the update status. The other reason is that when we get a positive
-    // response from the server we force-display the popup which means the user will get reminded
-    // every week or so that an update is pending.
-    if(m_Ctx.Config().CheckUpdate_UpdateResponse.isEmpty() || checkDue)
-    {
-      forceCheck = true;
-    }
-
-    // If we're not forcing a recheck, we're done.
-    if(!forceCheck)
-      return;
-  }
-
-  if(!forceCheck && !checkDue)
-  {
-    if(callback)
-      callback(UpdateResult::Toosoon);
-    return;
-  }
-
-  m_Ctx.Config().CheckUpdate_LastUpdate = today;
-  m_Ctx.Config().Save();
-
-#if QT_POINTER_SIZE == 4
-  QString bitness = lit("32");
-#else
-  QString bitness = lit("64");
-#endif
-  QString versionCheck = lit(MAJOR_MINOR_VERSION_STRING);
-
-  statusText->setText(tr("Checking for updates..."));
-
-  statusProgress->setVisible(true);
-  statusProgress->setMaximum(0);
-
-  // call out to the status-check to see when the bug report was last updated
-  MakeNetworkRequest(
-      QUrl(lit("https://renderdoc.org/getupdateurl/%1/%2?htmlnotes=1").arg(bitness).arg(versionCheck)),
-
-      // on success
-      [this, callback](QByteArray replyData) {
-        statusText->setText(QString());
-        statusProgress->setVisible(false);
-
-        QString response = QString::fromUtf8(replyData);
-
-        if(response.isEmpty())
-        {
-          m_Ctx.Config().CheckUpdate_UpdateAvailable = false;
-          m_Ctx.Config().CheckUpdate_UpdateResponse = "";
-          m_Ctx.Config().CheckUpdate_CurrentVersion = lit(MAJOR_MINOR_VERSION_STRING);
-          m_Ctx.Config().Save();
-          SetNoUpdate();
-
-          if(callback)
-            callback(UpdateResult::Latest);
-
-          return;
-        }
-
-        m_Ctx.Config().CheckUpdate_UpdateAvailable = true;
-        m_Ctx.Config().CheckUpdate_UpdateResponse = response;
-        m_Ctx.Config().CheckUpdate_CurrentVersion = lit(MAJOR_MINOR_VERSION_STRING);
-        m_Ctx.Config().Save();
-        SetUpdateAvailable();
-        UpdatePopup();
-      },
-
-      // on error
-      [this](QString error) {
-        statusText->setText(QString());
-        statusProgress->setVisible(false);
-        qCritical() << "Network error checking for updates:" << error;
-      });
-#else    //! RENDERDOC_OFFICIAL_BUILD
-  {
-    if(callback)
-      callback(UpdateResult::Unofficial);
-    return;
-  }
-#endif
+  updateAction->setVisible(false);
+  if(callback)
+    callback(UpdateResult::Disabled);
 }
 
 void MainWindow::SetUpdateAvailable()

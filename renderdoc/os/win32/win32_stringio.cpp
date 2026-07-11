@@ -400,7 +400,7 @@ rdcstr GetAppFolderFilename(const rdcstr &filename)
   while(ret.back() == '/' || ret.back() == '\\')
     ret.pop_back();
 
-  ret += "\\renderdoc\\" + filename;
+  ret += "\\WoKanKan\\" + filename;
 
   CreateParentDirectory(ret);
 
